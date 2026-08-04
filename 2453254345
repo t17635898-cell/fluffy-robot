@@ -1,0 +1,2391 @@
+-- ============================================================
+-- Lynoria v2 pro (Rivals) — 수정판 v2
+-- 라이브러리: LinoriaLib (GitHub 자동 다운로드 + 수동 폴백)
+-- ============================================================
+local env = getgenv() or {}
+
+-- 재실행 시 기존 GUI 정리
+if env.Library and env.Library.ScreenGui then
+    pcall(function() env.Library.ScreenGui:Destroy() end)
+    env.Library = nil
+end
+
+-- 재실행 시 기존 커넥션 정리
+if env._rivConns then
+    for _, c in ipairs(env._rivConns) do
+        pcall(function() c:Disconnect() end)
+    end
+    env._rivConns = {}
+end
+
+-- ============================================================
+-- [1] 라이브러리 로드 (에러 1 수정: 빈 임베드 → GitHub 자동 다운로드)
+-- ============================================================
+local libOk, libFn
+if not env.Library then
+    -- 시도 1: GitHub raw 자동 다운로드
+    pcall(function()
+        local src = game:HttpGet('https://raw.githubusercontent.com/violin-suzutsuki/LinoriaLib/main/source.lua', true)
+        if src and #src > 100 then
+            libFn = loadstring(src)()
+        end
+    end)
+end
+
+-- 시도 2: (라이브러리 원본 전체를 여기에 붙여넣기)
+-- 여기 붙여 넣은 소스가 있으면 자동 다운로드보다 우선합니다.
+-- loadstring([[ ... ]])()  ← 수동 붙여넣기 시 이 줄을 사용
+
+if type(libFn) ~= 'function' then
+    warn('[Lynoria v2 pro] 라이브러리 로드 실패 - GitHub 다운로드도 실패했습니다.')
+    warn('[Lynoria v2 pro] https://raw.githubusercontent.com/violin-suzutsuki/LinoriaLib/main/source.lua')
+    warn('[Lynoria v2 pro] 위 링크의 내용을 스크립트의 "여기에 붙여넣기" 부분에 넣고 다시 실행하세요.')
+    return
+end
+
+local Library = libFn
+env.Library = Library
+local Toggles = Library.Toggles
+local Options = Library.Options
+
+-- 터치 지원 헬퍼
+local UIS = game:GetService('UserInputService')
+local function LIB_IS_LMB()
+    return UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1)
+end
+
+-- ============================================================
+-- [2] 전역 서비스/변수
+-- ============================================================
+local Players = game:GetService('Players')
+local RunService = game:GetService('RunService')
+local RS = game:GetService('ReplicatedStorage')
+local LP = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+local Drawing = Drawing
+
+-- 파일 I/O 헬퍼 (설정 저장)
+local function _fs_writefile(...) pcall(writefile, ...) end
+local function _fs_readfile(path)
+    local ok, res = pcall(readfile, path)
+    if ok then return res end
+    return nil
+end
+local function _fs_delfile(path)
+    local ok = pcall(delfile, path)
+    return ok
+end
+
+-- 펄스용 공용 시계 (Part 2/3과 공유)
+env._rivPulseT = 0
+
+-- ============================================================
+-- [3] main() — UI 생성 (라이브러리 로드 성공 후 실행)
+-- ============================================================
+local function main()
+    local Window = Library:CreateWindow({
+        Title = 'Lynoria v2 pro | Rivals',
+        Center = true,
+        AutoShow = true,
+        TabPadding = 8,
+        MenuFadeTime = 0.2,
+    })
+    env._rivWindow = Window
+
+    -- ==========================================================
+    -- Combat 탭
+    -- ==========================================================
+    local CombatTab = Window:AddTab('Combat')
+    local AimbotBox = CombatTab:AddLeftGroupbox('Aimbot')
+
+    AimbotBox:AddToggle('AimbotEnabled', { Text = 'Aimbot' })
+    AimbotBox:AddToggle('SilentAim', { Text = 'Silent Aim' })
+    AimbotBox:AddToggle('TriggerEnabled', { Text = 'Triggerbot' })
+    AimbotBox:AddToggle('RageEnabled', { Text = 'Rage Mode' })
+
+    AimbotBox:AddSlider('FOVValue', {
+        Text = 'FOV Size',
+        Default = 120,
+        Min = 5, Max = 360,
+        Rounding = 1, Suffix = 'px'
+    })
+    AimbotBox:AddSlider('TriggerScanFOV', {
+        Text = 'Trigger FOV',
+        Default = 90,
+        Min = 5, Max = 360,
+        Rounding = 1, Suffix = 'px'
+    })
+    AimbotBox:AddSlider('TriggerDelay', {
+        Text = 'Trigger Delay (ms)',
+        Default = 30,
+        Min = 0, Max = 500,
+        Rounding = 0, Suffix = 'ms'
+    })
+
+    -- FOV 색상 선택
+    AimbotBox:AddToggle('TargetFOVCircle', { Text = 'FOV Circle' })
+    AimbotBox:AddColorPicker('FOVColor', { Default = Color3.fromRGB(255, 255, 255) })
+
+    -- 신규: Fill FOV (모든 FOV 내부를 투명도 0.75로 채움)
+    AimbotBox:AddToggle('FillFOV', { Text = 'Fill FOV (0.75)' })
+    AimbotBox:AddColorPicker('FillFOVColor', { Default = Color3.fromRGB(255, 255, 255) })
+
+    AimbotBox:AddDivider()
+    AimbotBox:AddToggle('PulseEnabled', { Text = 'Pulse FOV' })
+    AimbotBox:AddSlider('PulseInterval', {
+        Text = 'Pulse Interval (ms)',
+        Default = 400,
+        Min = 50, Max = 2000,
+        Rounding = 0, Suffix = 'ms'
+    })
+    AimbotBox:AddToggle('PulseAimEnemy', { Text = 'Pulse Toward Enemy (Aim Assist)' })
+    AimbotBox:AddToggle('TargetDot', { Text = 'Target Dot' })
+
+    local CombatBox = CombatTab:AddLeftGroupbox('Combat')
+    CombatBox:AddToggle('AutoFire', { Text = 'Auto Fire' })
+    CombatBox:AddToggle('VoidSpam', { Text = 'Void Spam' })
+    CombatBox:AddSlider('VoidDelay', {
+        Text = 'Void Delay (ms)',
+        Default = 100,
+        Min = 10, Max = 1000,
+        Rounding = 0, Suffix = 'ms'
+    })
+    CombatBox:AddToggle('Wallbang', { Text = 'Wallbang' })
+    CombatBox:AddToggle('RapidFire', { Text = 'Rapid Fire' })
+
+    local MiscBox = CombatTab:AddRightGroupbox('Misc Combat')
+    MiscBox:AddToggle('FastADS', { Text = 'Fast ADS' })
+    MiscBox:AddToggle('NoEquipAnim', { Text = 'No Equip Animation' })
+    MiscBox:AddToggle('BigGun', { Text = 'Big Gun' })
+    MiscBox:AddSlider('BigGunSize', {
+        Text = 'Big Gun Size',
+        Default = 2,
+        Min = 1, Max = 10,
+        Rounding = 1, Suffix = 'x'
+    })
+    MiscBox:AddToggle('AntiFlash', { Text = 'Anti Flash' })
+    MiscBox:AddToggle('NoSmoke', { Text = 'No Smoke' })
+    MiscBox:AddToggle('FinisherChanger', { Text = 'Finisher Changer' })
+
+    -- ==========================================================
+    -- Player 탭
+    -- ==========================================================
+    local PlayerTab = Window:AddTab('Player')
+    local MoveBox = PlayerTab:AddLeftGroupbox('Movement')
+
+    MoveBox:AddToggle('ThirdPerson', { Text = 'Third Person' })
+    MoveBox:AddToggle('UnlockMouse', { Text = 'Unlock Mouse' })
+    MoveBox:AddToggle('AutoRespawn', { Text = 'Auto Respawn' })
+    MoveBox:AddToggle('NoclipEnabled', { Text = 'Noclip' })
+    MoveBox:AddToggle('AntiAim', { Text = 'Anti-Aim' })
+    MoveBox:AddToggle('FlyEnabled', { Text = 'Fly' })
+
+    MoveBox:AddSlider('WalkSpeedValue', {
+        Text = 'WalkSpeed',
+        Default = 16,
+        Min = 1, Max = 500,
+        Rounding = 1, Suffix = ''
+    })
+    MoveBox:AddSlider('JumpPowerValue', {
+        Text = 'JumpPower',
+        Default = 50,
+        Min = 1, Max = 500,
+        Rounding = 1, Suffix = ''
+    })
+
+    -- ==========================================================
+    -- Visuals 탭
+    -- ==========================================================
+    local VisualsTab = Window:AddTab('Visuals')
+    local ESPBox = VisualsTab:AddLeftGroupbox('ESP')
+
+    ESPBox:AddToggle('ESPBox', { Text = 'Box' })
+    ESPBox:AddToggle('ESPTracer', { Text = 'Tracer' })
+    ESPBox:AddToggle('ESPName', { Text = 'Name' })
+    ESPBox:AddToggle('ESPHealth', { Text = 'Health' })
+    ESPBox:AddToggle('ESPDist', { Text = 'Distance' })
+    ESPBox:AddToggle('ESPSkeleton', { Text = 'Skeleton' })
+
+    ESPBox:AddColorPicker('ESPColor', { Default = Color3.fromRGB(255, 255, 255) })
+    ESPBox:AddColorPicker('ESPTeammateColor', { Default = Color3.fromRGB(80, 200, 80) })
+
+    ESPBox:AddDivider()
+    ESPBox:AddToggle('ESPChams', { Text = 'Chams' })
+    ESPBox:AddToggle('LandmineESP', { Text = 'Landmine ESP' })
+    ESPBox:AddColorPicker('LandmineESPColor', { Default = Color3.fromRGB(255, 80, 80) })
+
+    local TracerBox = VisualsTab:AddRightGroupbox('Tracers')
+    TracerBox:AddToggle('BulletTracerLocal', { Text = 'Bullet Tracer (Local)' })
+    TracerBox:AddSlider('BulletTracerDuration', {
+        Text = 'Tracer Duration (s)',
+        Default = 0.3,
+        Min = 0.05, Max = 2,
+        Rounding = 2, Suffix = 's'
+    })
+    TracerBox:AddColorPicker('BulletTracerLocalCol', { Default = Color3.fromRGB(50, 200, 255) })
+
+    -- ==========================================================
+    -- Settings 탭
+    -- ==========================================================
+    local SettingsTab = Window:AddTab('Settings')
+    local SoundBox = SettingsTab:AddLeftGroupbox('Sounds')
+
+    SoundBox:AddToggle('HitsoundEnabled', { Text = 'Hitsound' })
+    SoundBox:AddToggle('SoundSpammer', { Text = 'Sound Spammer' })
+    SoundBox:AddSlider('SoundSpamInterval', {
+        Text = 'Spam Interval (ms)',
+        Default = 200,
+        Min = 10, Max = 5000,
+        Rounding = 0, Suffix = 'ms'
+    })
+    SoundBox:AddTextBox('HitsoundID', { Text = 'Hitsound ID', Default = 'rbxassetid://4764109000' })
+
+    local MiscSBox = SettingsTab:AddRightGroupbox('Misc')
+    MiscSBox:AddToggle('AutoBanEnabled', { Text = 'Auto Ban (Riot Shield + Katana)' })
+    MiscSBox:AddToggle('FarmEnabled', { Text = 'Farm (Boxes/Enemies)' })
+    MiscSBox:AddToggle('FarmTeleport', { Text = 'Farm Teleport' })
+    MiscSBox:AddSlider('FarmDelay', {
+        Text = 'Farm Delay (ms)',
+        Default = 500,
+        Min = 50, Max = 3000,
+        Rounding = 0, Suffix = 'ms'
+    })
+    MiscSBox:AddSlider('FarmSpawnAge', {
+        Text = 'Farm Min Age (s)',
+        Default = 5,
+        Min = 0, Max = 60,
+        Rounding = 0, Suffix = 's'
+    })
+    MiscSBox:AddToggle('ProjTPEnabled', { Text = 'Projectile TP' })
+    MiscSBox:AddToggle('SoundSpammerTeam', { Text = 'Team Sound Spammer' })
+
+    local CollectBox = SettingsTab:AddLeftGroupbox('Drop Collector')
+    CollectBox:AddToggle('CollectHP', { Text = 'Collect Health Drops' })
+    CollectBox:AddToggle('CollectAmmo', { Text = 'Collect Ammo Drops' })
+
+    -- ==========================================================
+    -- Config 탭
+    -- ==========================================================
+    local ConfigTab = Window:AddTab('Config')
+    local CfgBox = ConfigTab:AddLeftGroupbox('Config Manager')
+
+    CfgBox:AddTextBox('CfgNewName', { Text = 'Config Name', Default = 'myconfig' })
+
+    local cfgListBox = CfgBox:AddDropdown('CfgSelect', {
+        Text = 'Config Select',
+        Values = { 'none' },
+        Multi = false,
+    })
+
+    local function _refreshCfgList()
+        local names = { 'none' }
+        pcall(function()
+            for _, name in ipairs(listfiles('RivalsHub/configs')) do
+                local short = name:match('([^/\\]+)%.json$')
+                if short then table.insert(names, short) end
+            end
+        end)
+        cfgListBox:SetValues(names)
+    end
+    _refreshCfgList()
+
+    local function _saveConfig(name, asAutoload)
+        if not name or name == '' then name = 'myconfig' end
+        local path = 'RivalsHub/configs/' .. name .. '.json'
+        local data = {
+            name = name,
+            savedAt = os.time(),
+            toggles = {},
+            options = {},
+        }
+        for k, t in pairs(Toggles) do
+            if type(t) == 'table' and t.Value ~= nil and type(k) == 'string' then
+                data.toggles[k] = t.Value
+            end
+        end
+        for k, o in pairs(Options) do
+            if type(o) == 'table' and o.Value ~= nil and type(k) == 'string' then
+                data.options[k] = o.Value
+            end
+        end
+        _fs_writefile(path, game:GetService('HttpService'):JSONEncode(data))
+        if asAutoload then
+            _fs_writefile('RivalsHub/autoload.txt', name)
+        end
+        env.Library:Notify('Saved: ' .. name)
+        _refreshCfgList()
+    end
+
+    function env._loadConfig(name) -- 내부 전역 (Part 4 부팅에서 재사용)
+        local path = 'RivalsHub/configs/' .. name .. '.json'
+        local raw = _fs_readfile(path)
+        if not raw then return false end
+        local ok, data = pcall(function()
+            return game:GetService('HttpService'):JSONDecode(raw)
+        end)
+        if not ok or not data then return false end
+        for k, v in pairs(data.toggles or {}) do
+            local t = Toggles[k]
+            if t and type(t) == 'table' then
+                pcall(function() t:SetValue(v) end)
+            end
+        end
+        for k, v in pairs(data.options or {}) do
+            local o = Options[k]
+            if o and type(o) == 'table' then
+                pcall(function() o:SetValue(v) end)
+            end
+        end
+        return true
+    end
+
+    CfgBox:AddButton('Save Config', function()
+        local name = Options.CfgNewName and Options.CfgNewName.Value or 'myconfig'
+        _saveConfig(name, false)
+    end)
+
+    CfgBox:AddButton('Load Config', function()
+        local sel = Options.CfgSelect and Options.CfgSelect.Value or 'none'
+        if sel and sel ~= 'none' then
+            if env._loadConfig(sel) then
+                env.Library:Notify('Loaded: ' .. sel)
+            else
+                env.Library:Notify('Failed to load: ' .. sel)
+            end
+        end
+    end)
+
+    CfgBox:AddButton('Save as Autoload', function()
+        local name = Options.CfgNewName and Options.CfgNewName.Value or 'myconfig'
+        _saveConfig(name, true)
+    end)
+
+    CfgBox:AddButton('Delete Config', function()
+        local sel = Options.CfgSelect and Options.CfgSelect.Value or 'none'
+        if sel and sel ~= 'none' then
+            _fs_delfile('RivalsHub/configs/' .. sel .. '.json')
+            env.Library:Notify('Deleted: ' .. sel)
+            _refreshCfgList()
+        end
+    end)
+
+    -- 메뉴 키바인드
+    Options.MenuKeybind = Options.MenuKeybind or Library:AddKeybind('MenuKeybind', {
+        Text = 'Menu Keybind',
+        Default = Enum.KeyCode.RightControl,
+    })
+
+    -- ==========================================================
+    -- 터치 지원: 우하단 MENU 플로팅 버튼
+    -- ==========================================================
+    local _menuBtn = Instance.new('TextButton')
+    _menuBtn.Name = 'LynoriaMenuBtn'
+    _menuBtn.Size = UDim2.fromOffset(64, 30)
+    _menuBtn.Position = UDim2.new(1, -72, 1, -40)
+    _menuBtn.BackgroundColor3 = Color3.fromRGB(25, 25, 35)
+    _menuBtn.BackgroundTransparency = 0.2
+    _menuBtn.TextColor3 = Color3.new(1, 1, 1)
+    _menuBtn.Text = 'MENU'
+    _menuBtn.Font = Enum.Font.GothamBold
+    _menuBtn.TextSize = 13
+    _menuBtn.BorderSizePixel = 0
+    _menuBtn.ZIndex = 999
+    _menuBtn.Parent = Library.ScreenGui
+
+    local corner = Instance.new('UICorner')
+    corner.CornerRadius = UDim.new(0.3, 0)
+    corner.Parent = _menuBtn
+
+    local _btnActive = false
+    local function _toggleMenu()
+        _btnActive = not _btnActive
+        if _btnActive then
+            Library:Toggle()  -- 메뉴 열기
+            _menuBtn.BackgroundColor3 = Color3.fromRGB(60, 140, 255)
+        else
+            Library:Toggle()  -- 메뉴 닫기
+            _menuBtn.BackgroundColor3 = Color3.fromRGB(25, 25, 35)
+        end
+    end
+
+    _menuBtn.Activated:Connect(function()
+        _toggleMenu()
+    end)
+    _menuBtn.MouseButton1Click:Connect(function()
+        _toggleMenu()
+    end)
+
+    -- ==========================================================
+    -- 마우스 잠금/해제 처리 (UnlockMouse와 연동)
+    -- ==========================================================
+    Library.ToggleKeybind = Options.MenuKeybind
+
+    -- (Part 2에서 이어서: 코어 헬퍼 ~ VoidSpam)
+end
+
+-- ============================================================
+-- 라이브러리 로드 성공 시 main() 실행 (에러 시 원인 출력)
+-- ============================================================
+local okMain, errMain = pcall(main)
+if not okMain then
+    warn('[Lynoria v2 pro] UI 생성 실패: ' .. tostring(errMain))
+    return
+end
+
+-- ============================================================
+-- 라이브러리 로드 + UI 생성 완료 → Part 2로 이어붙이기
+-- ============================================================
+-- 이 아래부터 Part 2 시작:
+-- env._riv_getChar/_riv_getHum/_riv_getWeapon 헬퍼
+-- env._riv_pickTarget, env._riv_fireWeapon
+-- env._riv_startPulse, env._riv_startAutoFire, env._riv_startVoidSpam
+-- (Part 2 코드를 여기에 이어 붙이세요)
+-- ============================================================
+-- [4] 코어 헬퍼
+-- ============================================================
+local RS = game:GetService('ReplicatedStorage')
+local RunService = game:GetService('RunService')
+local UserInputService = game:GetService('UserInputService')
+local HttpService = game:GetService('HttpService')
+local Players = game:GetService('Players')
+local LP = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+env._rivLockedTarget = nil
+env._rivWallbang = false
+env._rivRapidFire = false
+env._rivNoRecoil = false
+
+function env._riv_getChar()
+    local ch = LP.Character
+    if ch and ch.Parent then return ch end
+    local ws = workspace:FindFirstChild(LP.Name)
+    return ws or nil
+end
+
+function env._riv_getHum()
+    local ch = env._riv_getChar()
+    return ch and ch:FindFirstChildOfClass('Humanoid') or nil
+end
+
+function env._riv_getWeapon()
+    local ch = env._riv_getChar()
+    if ch then
+        local t = ch:FindFirstChildOfClass('Tool')
+        if t then return t end
+    end
+    return LP.Backpack:FindFirstChildOfClass('Tool')
+end
+
+function env._riv_getCameraController()
+    if env._rivCC then return env._rivCC end
+    local folder = RS:FindFirstChild('RivalsHub') or RS:FindFirstChild('Rivals')
+    local mod = folder and folder:FindFirstChild('CameraController')
+    if mod then
+        local ok, cc = pcall(require, mod)
+        if ok then env._rivCC = cc end
+    end
+    return env._rivCC
+end
+
+function env._chidToId(ch)
+    if not ch then return nil end
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p.Character == ch then return p.UserId end
+    end
+    return ch:GetAttribute('PlayerId') or nil
+end
+
+function env._riv_aimPoint(p, partName)
+    local ch = p and p.Character
+    if not ch or not ch.Parent then return nil end
+    local part = partName and ch:FindFirstChild(partName) or ch:FindFirstChild('Head')
+    if not part then part = ch:FindFirstChild('HumanoidRootPart') end
+    if not part then return nil end
+    return part.Position
+end
+
+function env._riv_keyHeld(opt)
+    if not opt then return true end
+    local ok, state = pcall(function() return opt:GetState() end)
+    if not ok or not state then return false end
+    if state == Enum.UserInputType.MouseButton1 then return LIB_MOUSE_DOWN() end
+    if state == Enum.UserInputType.Touch then return LIB_MOUSE_DOWN() end
+    if typeof(state) == 'EnumItem' and state.EnumType == Enum.KeyCode then
+        return UserInputService:IsKeyDown(state)
+    end
+    return false
+end
+
+function env._riv_hasKatana(p)
+    local ch = p and p.Character
+    if not ch then return false end
+    for _, t in ipairs(ch:GetChildren()) do
+        if t:IsA('Tool') then
+            local n = t.Name:lower()
+            if n:find('kata') or n:find('shield') then return true end
+        end
+    end
+    return false
+end
+
+function env._riv_isVisible(pos, ignoreParts)
+    local camPos = Camera.CFrame.Position
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    local filter = { LP.Character }
+    if ignoreParts then
+        for _, v in ipairs(ignoreParts) do filter[#filter + 1] = v end
+    end
+    params.FilterDescendantsInstances = filter
+    local res = workspace:Raycast(camPos, (pos - camPos), params)
+    if not res then return true end
+    local hitChar = res.Instance and res.Instance:FindFirstAncestorOfClass('Model')
+    if not hitChar then return false end
+    return hitChar == nil
+end
+
+function env._riv_validateTarget(p)
+    if p == LP then return false end
+    local hum = p.Character and p.Character:FindFirstChildOfClass('Humanoid')
+    if not hum or hum.Health <= 0 then return false end
+    if Toggles.TeamCheck and Toggles.TeamCheck.Value and p.Team == LP.Team then return false end
+    local mode = env._targetListMode or 'blacklist'
+    local inList = env._targetList and env._targetList[p.Name] or false
+    if mode == 'blacklist' and inList then return false end
+    if mode == 'whitelist' and not inList then return false end
+    if Toggles.AntiKatana and Toggles.AntiKatana.Value and env._riv_hasKatana(p) then return false end
+    return true
+end
+
+function env._riv_pickTarget(opts)
+    opts = opts or {}
+    local maxFov = opts.maxFov or 360
+    local parts = opts.parts or { 'Head', 'HumanoidRootPart' }
+    local camPos, camDir = Camera.CFrame.Position, Camera.CFrame.LookVector
+    local best, bestScore = nil, math.huge
+    for _, p in ipairs(Players:GetPlayers()) do
+        if env._riv_validateTarget(p) then
+            local pos = env._riv_aimPoint(p, parts[1])
+            if not pos then pos = env._riv_aimPoint(p, parts[2]) end
+            if pos then
+                if env._rivWallbang or not (Toggles.VisualCheck and Toggles.VisualCheck.Value) or env._riv_isVisible(pos) then
+                    local toT = (pos - camPos).Unit
+                    local ang = math.deg(math.acos(math.clamp(camDir:Dot(toT), -1, 1)))
+                    if ang <= maxFov then
+                        local score = ang * 100 + (camPos - pos).Magnitude * 0.01
+                        if score < bestScore then bestScore, best = score, p end
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+function env._riv_dirToYawPitch(dir)
+    dir = dir.Unit
+    local yaw = math.atan2(-dir.X, -dir.Z)
+    local pitch = math.asin(math.clamp(dir.Y, -1, 1))
+    return yaw, pitch
+end
+
+-- ============================================================
+-- [5] 무기 발사 (+ 사일런트 선주입)
+-- ============================================================
+function env._riv_silentPreFire()
+    if not (env._silentRageActive and env._rivLockedTarget) then return end
+    local pos = env._riv_aimPoint(env._rivLockedTarget)
+    if not pos then return end
+    local dir = pos - Camera.CFrame.Position
+    local yaw, pitch = env._riv_dirToYawPitch(dir)
+    local scat = Options.PulseScatter and Options.PulseScatter.Value or 0
+    if scat > 0 then
+        yaw = yaw + (math.random() * 2 - 1) * math.rad(scat)
+        pitch = pitch + (math.random() * 2 - 1) * math.rad(scat)
+    end
+    pcall(function()
+        RS.Remotes.Replication.Fighter.UpdateCameraRotation:FireServer(yaw, pitch)
+    end)
+end
+
+function env._riv_fireWeapon()
+    local tool = env._riv_getWeapon()
+    if not tool then return false end
+    env._riv_silentPreFire()
+    local fire = tool:FindFirstChild('Fire')
+        or tool:FindFirstChild('Remote')
+        or tool:FindFirstChildWhichIsA('RemoteEvent')
+        or tool:FindFirstChildWhichIsA('RemoteFunction')
+    if not fire then return false end
+    if fire:IsA('RemoteFunction') then
+        pcall(function() fire:InvokeServer() end)
+    else
+        pcall(function() fire:FireServer() end)
+    end
+    return true
+end
+
+-- ============================================================
+-- [6] FOV 서클 렌더러 (펄스 색상 + Fill FOV)
+--   우선순위: Aimbot > Trigger > Silent/Rage > Target
+--   각 FOV는 자기 색 ↔ 검정을 서서히 왕복
+--   Fill FOV가 켜져 있으면 표시 중인 모든 FOV 내부를 투명도 0.75로 채움
+-- ============================================================
+env._rivFovList = {}      -- { {r=반지름, c=원색, show=토글, fill=토글, d=Drawing, f=Frame(채움)} }
+env._rivPulseT = 0
+
+-- 흰색↔검정 왕복 (0..1): sin을 0..1로 사상 → 서서히 번갈아가며 변함
+local function _rivPulseBW()
+    return (math.sin(env._rivPulseT * 2.4) + 1) / 2  -- 약 2.6초 주기
+end
+
+local _fovRenderConn = RunService.RenderStepped:Connect(function(dt)
+    env._rivPulseT = env._rivPulseT + dt
+    local pulse = _rivPulseBW()
+    local fillOn = Toggles.FillFOV and Toggles.FillFOV.Value
+    local cx, cy = LIB_MX(), LIB_MY()
+
+    -- 활성 FOV 소스 수집
+    local list = {}
+    if Toggles.AimbotShowFOV and Toggles.AimbotShowFOV.Value and Options.AimbotFOV then
+        list[#list + 1] = { r = Options.AimbotFOV.Value, c = Color3.fromRGB(120, 200, 255) }
+    end
+    if Toggles.TriggerShowFOV and Toggles.TriggerShowFOV.Value and Options.TriggerScanFOV then
+        list[#list + 1] = { r = Options.TriggerScanFOV.Value, c = Color3.fromRGB(255, 220, 120) }
+    end
+    if Toggles.SilentShowFOV and Toggles.SilentShowFOV.Value and Options.RageFOV then
+        list[#list + 1] = { r = Options.RageFOV.Value, c = Color3.fromRGB(255, 120, 120) }
+    end
+    if Toggles.TargetFOVCircle and Toggles.TargetFOVCircle.Value and Options.TargetFOVRadius then
+        list[#list + 1] = { r = Options.TargetFOVRadius.Value, c = Color3.fromRGB(255, 255, 255) }
+    end
+
+    -- 기존에 있던 것이 사라졌으면 정리
+    for i = #env._rivFovList, 1, -1 do
+        local item = env._rivFovList[i]
+        local still = false
+        for _, s in ipairs(list) do
+            if s.r == item.r then still = true break end
+        end
+        if not still then
+            if item.d then pcall(function() item.d:Remove() end) end
+            if item.f then pcall(function() item.f:Destroy() end) end
+            table.remove(env._rivFovList, i)
+        end
+    end
+
+    -- 각 FOV 렌더 (선 + 채움)
+    for _, s in ipairs(list) do
+        local item = nil
+        for _, it in ipairs(env._rivFovList) do
+            if it.r == s.r then item = it break end
+        end
+        if not item then
+            item = { r = s.r, c = s.c, d = nil, f = nil }
+            if Drawing and Drawing.new then
+                local ok, d = pcall(function() return Drawing.new('Circle') end)
+                if ok and d then item.d = d end
+            end
+            env._rivFovList[#env._rivFovList + 1] = item
+        end
+        item.c = s.c
+
+        -- 펄스 색 (자기 색 ↔ 검정)
+        local col = s.c:Lerp(Color3.new(0, 0, 0), pulse)
+        local r = s.r
+
+        if item.d then
+            pcall(function()
+                item.d.Position = Vector2.new(cx, cy)
+                item.d.Radius = r
+                item.d.Color = col
+                item.d.Thickness = 2
+                item.d.Visible = true
+            end)
+        else
+            -- Drawing 미지원 폴백 (FOV 선)
+            if not item.frame then
+                item.frame = Instance.new('Frame')
+                item.frame.AnchorPoint = Vector2.new(0.5, 0.5)
+                item.frame.BackgroundTransparency = 1
+                item.frame.BorderSizePixel = 2
+                item.frame.ZIndex = 999
+                item.frame.Parent = Library.ScreenGui
+                local c = Instance.new('UICorner', item.frame)
+                c.CornerRadius = UDim.new(1, 0)
+            end
+            item.frame.Size = UDim2.fromOffset(r * 2, r * 2)
+            item.frame.Position = UDim2.fromOffset(cx, cy)
+            item.frame.BorderColor3 = col
+            item.frame.Visible = true
+        end
+
+        -- Fill FOV: 내부 채우기 (투명도 0.75)
+        if fillOn then
+            if not item.fill then
+                item.fill = Instance.new('Frame')
+                item.fill.AnchorPoint = Vector2.new(0.5, 0.5)
+                item.fill.BackgroundTransparency = 0.75
+                item.fill.BorderSizePixel = 0
+                item.fill.ZIndex = 998
+                item.fill.Parent = Library.ScreenGui
+                local c = Instance.new('UICorner', item.fill)
+                c.CornerRadius = UDim.new(1, 0)
+            end
+            item.fill.BackgroundColor3 = col
+            item.fill.Size = UDim2.fromOffset(r * 2, r * 2)
+            item.fill.Position = UDim2.fromOffset(cx, cy)
+            item.fill.Visible = true
+        else
+            if item.fill then item.fill.Visible = false end
+        end
+    end
+end)
+env._rivFovConn = _fovRenderConn -- 언로드 시 정리용
+
+-- ============================================================
+-- [7] Silent Aim 코어
+--   경로1: UpdateCameraRotation FireServer 가로채기 (hookmetamethod)
+--   경로2: CameraController AddConsumer (폴백)
+-- ============================================================
+local _rivNamecallHook = nil
+local _rivOldNamecall = nil
+
+function env._riv_hookUpdateCameraRotation()
+    if _rivNamecallHook then return true end
+    if not (hookmetamethod and getnamecallmethod and newcclosure) then return false end
+    local remote = RS.Remotes.Replication.Fighter.UpdateCameraRotation
+    _rivOldNamecall = hookmetamethod(game, '__namecall', newcclosure(function(self, ...)
+        local args = { ... }
+        local method = getnamecallmethod()
+        if self == remote and method == 'FireServer' then
+            if env._silentRageActive and env._rivLockedTarget then
+                local pos = env._riv_aimPoint(env._rivLockedTarget)
+                if pos then
+                    local yaw, pitch = env._riv_dirToYawPitch(pos - Camera.CFrame.Position)
+                    args[1] = yaw
+                    args[2] = pitch
+                end
+            end
+            return _rivOldNamecall(self, unpack(args))
+        end
+        return _rivOldNamecall(self, ...)
+    end))
+    _rivNamecallHook = true
+    return true
+end
+
+local _tcConsumerId = nil
+function env._tcAddConsumer()
+    if _tcConsumerId then return end
+    local cc = env._rivGetCameraController()
+    if cc and cc.AddConsumer then
+        local ok, id = pcall(function()
+            return cc:AddConsumer({
+                Name = 'LynoriaSilentAim',
+                Priority = 0,
+                GetCameraCFrame = function(camCF, dt)
+                    if env._silentRageActive and env._rivLockedTarget then
+                        local pos = env._riv_aimPoint(env._rivLockedTarget)
+                        if pos then return CFrame.lookAt(camCF.Position, pos) end
+                    end
+                    return camCF
+                end,
+            })
+        end)
+        if ok then _tcConsumerId = id end
+    end
+end
+function env._tcRemoveConsumer()
+    if not _tcConsumerId then return end
+    local cc = env._rivGetCameraController()
+    if cc and cc.RemoveConsumer then
+        pcall(function() cc:RemoveConsumer(_tcConsumerId) end)
+    end
+    _tcConsumerId = nil
+end
+
+local _lockConn = nil
+local function _startLockLoop()
+    if _lockConn then return end
+    _lockConn = RunService.Heartbeat:Connect(function()
+        if env._silentRageActive then
+            local parts = {}
+            if Options.RageAimPart then parts[1] = Options.RageAimPart.Value end
+            env._rivLockedTarget = env._riv_pickTarget({
+                maxFov = Options.RageFOV and Options.RageFOV.Value or 360,
+                parts = #parts > 0 and parts or { 'Head', 'HumanoidRootPart' },
+            })
+        else
+            env._rivLockedTarget = nil
+        end
+    end)
+end
+_startLockLoop()
+
+-- ============================================================
+-- [8] Aimbot (카메라 이동식)
+-- ============================================================
+local _aimConn = nil
+function env._riv_startAimbot(on)
+    if on then
+        if _aimConn then return end
+        _aimConn = RunService.RenderStepped:Connect(function(dt)
+            if not (Toggles.AimbotEnabled and Toggles.AimbotEnabled.Value) then return end
+            if not env._riv_keyHeld(Options.AimbotKeybind) then return end
+            local parts = {}
+            if Options.AimbotTargetPart then parts[1] = Options.AimbotTargetPart.Value end
+            local p = env._riv_pickTarget({
+                maxFov = Options.AimbotFOV and Options.AimbotFOV.Value or 360,
+                parts = #parts > 0 and parts or { 'Head', 'HumanoidRootPart' },
+            })
+            if p then
+                local pos = env._riv_aimPoint(p)
+                if pos then
+                    local want = CFrame.lookAt(Camera.CFrame.Position, pos)
+                    local smooth = Options.AimbotSmooth and Options.AimbotSmooth.Value or 10
+                    local alpha = math.min(1, dt * smooth * 2)
+                    Camera.CFrame = Camera.CFrame:Lerp(want, alpha)
+                end
+            end
+        end)
+    else
+        if _aimConn then _aimConn:Disconnect(); _aimConn = nil end
+    end
+end
+
+-- ============================================================
+-- [9] Triggerbot (크로스헤어 위 적 + 키 홀드 시 발사)
+-- ============================================================
+local _trigConn = nil
+function env._riv_startTriggerbot(on)
+    if on then
+        if _trigConn then return end
+        _trigConn = RunService.Heartbeat:Connect(function()
+            if not (Toggles.TriggerEnabled and Toggles.TriggerEnabled.Value) then return end
+            if not env._riv_keyHeld(Options.TriggerKeybind) then return end
+            local p = env._riv_pickTarget({
+                maxFov = Options.TriggerScanFOV and Options.TriggerScanFOV.Value or 30,
+                parts = { 'Head', 'HumanoidRootPart' },
+            })
+            if p then
+                local d = Options.TriggerDelay and Options.TriggerDelay.Value or 0
+                if d > 0 then task.wait(d / 1000) end
+                env._riv_fireWeapon()
+            end
+        end)
+    else
+        if _trigConn then _trigConn:Disconnect(); _trigConn = nil end
+    end
+end
+
+-- ============================================================
+-- [10] Ragebot (사일런트 풀오토)
+-- ============================================================
+local _rageConn = nil
+function env._riv_startRagebot(on)
+    env._silentRageActive = on
+    if on then
+        env._riv_hookUpdateCameraRotation()
+        env._tcAddConsumer()
+        if _rageConn then return end
+        _rageConn = RunService.Heartbeat:Connect(function()
+            if not (Toggles.RageEnabled and Toggles.RageEnabled.Value) then return end
+            if env._rivLockedTarget and LIB_MOUSE_DOWN() then
+                local d = Options.RageDelay and Options.RageDelay.Value or 1
+                if not env._rivRageNext then env._rivRageNext = 0 end
+                local now = os.clock()
+                if now >= env._rivRageNext then
+                    env._rivRageNext = now + d
+                    env._riv_fireWeapon()
+                end
+            end
+        end)
+    else
+        env._silentRageActive = false
+        env._rivLockedTarget = nil
+        env._tcRemoveConsumer()
+        if _rageConn then _rageConn:Disconnect(); _rageConn = nil end
+    end
+end
+
+-- ============================================================
+-- [11] Wallbang (벽 관통)
+-- ============================================================
+function env._riv_startWallbang(on)
+    env._rivWallbang = on
+end
+
+-- ============================================================
+-- [12] RapidFire (홀드 자동 연사 + 쿨다운 제거)
+-- ============================================================
+local _rapidConn = nil
+function env._riv_startRapidFire(on)
+    env._rivRapidFire = on
+    if on then
+        if _rapidConn then return end
+        _rapidConn = RunService.Heartbeat:Connect(function()
+            if not (Toggles.RapidFire and Toggles.RapidFire.Value) then return end
+            local tool = env._riv_getWeapon()
+            if tool then
+                for _, v in ipairs(tool:GetDescendants()) do
+                    if v:IsA('NumberValue') and (v.Name:lower():find('delay') or v.Name:lower():find('cooldown')) then
+                        pcall(function() v.Value = 0 end)
+                    end
+                end
+            end
+            if LIB_MOUSE_DOWN() then
+                local spd = Options.RapidFireSpeed and Options.RapidFireSpeed.Value or 0.05
+                if not env._rivRapidNext then env._rivRapidNext = 0 end
+                local now = os.clock()
+                if now >= env._rivRapidNext then
+                    env._rivRapidNext = now + spd
+                    env._riv_fireWeapon()
+                end
+            end
+        end)
+    else
+        if _rapidConn then _rapidConn:Disconnect(); _rapidConn = nil end
+    end
+end
+
+-- ============================================================
+-- [13] Pulse (주기 발사 + 스캐터)
+-- ============================================================
+local _pulseConn = nil
+function env._riv_startPulse(on)
+    if on then
+        if _pulseConn then return end
+        env._rivPulseTimer = 0
+        _pulseConn = RunService.Heartbeat:Connect(function(dt)
+            if not (Toggles.PulseEnabled and Toggles.PulseEnabled.Value) then return end
+            env._rivPulseTimer = env._rivPulseTimer + dt
+            local interval = Options.PulseInterval and Options.PulseInterval.Value or 1
+            if env._rivPulseTimer >= interval then
+                env._rivPulseTimer = 0
+                if Options.PulseAimEnemy and Options.PulseAimEnemy.Value then
+                    local p = env._riv_pickTarget({ maxFov = 360, parts = { 'Head', 'HumanoidRootPart' } })
+                    if p then
+                        env._rivLockedTarget = p
+                        env._riv_fireWeapon()
+                    end
+                else
+                    env._riv_fireWeapon()
+                end
+            end
+        end)
+    else
+        if _pulseConn then _pulseConn:Disconnect(); _pulseConn = nil end
+    end
+end
+
+-- ============================================================
+-- [14] AutoFire (키 없이 크로스헤어 위 적 자동 발사)
+-- ============================================================
+local _autoFireConn = nil
+function env._riv_startAutoFire(on)
+    if on then
+        if _autoFireConn then return end
+        _autoFireConn = RunService.Heartbeat:Connect(function()
+            if not (Toggles.AutoFire and Toggles.AutoFire.Value) then return end
+            local p = env._riv_pickTarget({
+                maxFov = Options.TriggerScanFOV and Options.TriggerScanFOV.Value or 30,
+                parts = { 'Head', 'HumanoidRootPart' },
+            })
+            if p then
+                local d = Options.TriggerDelay and Options.TriggerDelay.Value or 0
+                if d > 0 then task.wait(d / 1000) end
+                env._riv_fireWeapon()
+            end
+        end)
+    else
+        if _autoFireConn then _autoFireConn:Disconnect(); _autoFireConn = nil end
+    end
+end
+
+-- ============================================================
+-- [15] VoidSpam (보이드 리모트 주기 발사)
+-- ============================================================
+local _voidConn = nil
+function env._riv_startVoidSpam(on)
+    if on then
+        if _voidConn then return end
+        _voidConn = RunService.Heartbeat:Connect(function(dt)
+            if not (Toggles.VoidSpam and Toggles.VoidSpam.Value) then return end
+            env._rivVoidTimer = (env._rivVoidTimer or 0) + dt
+            local delay = Options.VoidDelay and Options.VoidDelay.Value or 1
+            if env._rivVoidTimer >= delay then
+                env._rivVoidTimer = 0
+                local root = RS:FindFirstChild('Remotes') or RS
+                local rep = root:FindFirstChild('Replication') or root
+                local fighter = rep:FindFirstChild('Fighter') or rep
+                for _, child in ipairs(fighter:GetChildren()) do
+                    if child:IsA('RemoteEvent') and child.Name:lower():find('void') then
+                        pcall(function() child:FireServer() end)
+                        break
+                    end
+                end
+            end
+        end)
+    else
+        if _voidConn then _voidConn:Disconnect(); _voidConn = nil end
+    end
+end
+-- ============================================================
+-- [16] 커넥션 트래킹 (Unload에서 일괄 정리용)
+-- ============================================================
+env._rivConns = env._rivConns or {}
+local function _track(conn)
+    if conn then table.insert(env._rivConns, conn) end
+    return conn
+end
+
+-- 펄스 헬퍼 (Part 2의 FOV 렌더러와 같은 시계 공유 → 모든 선이 동일 리듬으로 왕복)
+local function _rivPulseBW()
+    return (math.sin(env._rivPulseT * 2.4) + 1) / 2
+end
+local function _rivPulseColor(base)
+    return (base or Color3.new(1, 1, 1)):Lerp(Color3.new(0, 0, 0), _rivPulseBW())
+end
+
+-- ============================================================
+-- [17] Third Person (CameraController _SetPOVState 방식 + 폴백)
+-- ============================================================
+env._PTP_FOLDERS = { 'Arms', 'Arm', 'CameraRig', 'WeaponRig', 'Gun' }
+
+function env._riv_applyPTP(show)
+    local ch = env._riv_getChar()
+    if not ch then return end
+    for _, name in ipairs(env._PTP_FOLDERS) do
+        local f = ch:FindFirstChild(name)
+        if f then
+            for _, v in ipairs(f:GetDescendants()) do
+                if v:IsA('BasePart') then
+                    pcall(function() v.LocalTransparencyModifier = show and 0 or 1 end)
+                end
+            end
+        end
+    end
+end
+
+local _tpConn, _tpRespawnConn, _tpState = nil, nil, nil
+function env._riv_startTP(on)
+    local cc = env._riv_getCameraController()
+    if on then
+        if _tpConn then return end
+        local okSet = false
+        if cc and cc._SetPOVState then
+            for _, v in ipairs({ 2, 3, 'ThirdPerson', 'TP' }) do
+                if pcall(function() cc:_SetPOVState(v) end) then
+                    _tpState = v; okSet = true; break
+                end
+            end
+        end
+        if not okSet then
+            _tpConn = _track(RunService.RenderStepped:Connect(function()
+                if not (Toggles.ThirdPerson and Toggles.ThirdPerson.Value) then return end
+                local root = env._riv_getChar() and (env._riv_getChar():FindFirstChild('HumanoidRootPart')
+                    or env._riv_getChar().PrimaryPart)
+                if root then
+                    local back = root.CFrame * CFrame.new(0, 2, 8)
+                    Camera.CFrame = CFrame.lookAt(back.Position, root.Position + Vector3.new(0, 1.5, 0))
+                end
+            end))
+        end
+        env._riv_applyPTP(false)
+        _tpRespawnConn = _track(LP.CharacterAdded:Connect(function()
+            if Toggles.ThirdPerson and Toggles.ThirdPerson.Value then
+                env._riv_applyPTP(false)
+                if cc and cc._SetPOVState and _tpState then
+                    pcall(function() cc:_SetPOVState(_tpState) end)
+                end
+            end
+        end))
+    else
+        if _tpConn then _tpConn:Disconnect(); _tpConn = nil end
+        if _tpRespawnConn then _tpRespawnConn:Disconnect(); _tpRespawnConn = nil end
+        if cc and cc._SetPOVState then
+            pcall(function() cc:_SetPOVState(1) end)
+        end
+        env._riv_applyPTP(true)
+    end
+end
+
+-- ============================================================
+-- [18] Unlock Mouse (커서 해제 + 매 프레임 강제 유지)
+-- ============================================================
+local _umConn = nil
+function env._riv_startUnlockMouse(on)
+    local cc = env._riv_getCameraController()
+    if on then
+        if _umConn then return end
+        if cc and cc._SetPOVState then
+            for _, v in ipairs({ 1, 4, 'Free', 'FreeLook', 'Unlocked' }) do
+                if pcall(function() cc:_SetPOVState(v) end) then break end
+            end
+        end
+        _umConn = _track(RunService.Heartbeat:Connect(function()
+            if not (Toggles.UnlockMouse and Toggles.UnlockMouse.Value) then return end
+            UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+            UserInputService.MouseIconEnabled = true
+        end))
+    else
+        if _umConn then _umConn:Disconnect(); _umConn = nil end
+        if cc and cc._SetPOVState then
+            pcall(function() cc:_SetPOVState(1) end)
+        end
+    end
+end
+
+-- ============================================================
+-- [19] Fly (리스폰 시 자동 해제 + 커넥션 정리)
+-- ============================================================
+local _flyConn, _flyRespawnConn = nil, nil
+local _flyBV, _flyBG = nil, nil
+local _flyJump = false
+UserInputService.JumpRequest:Connect(function() _flyJump = true end)
+
+local function _flyCleanup()
+    if _flyBV then pcall(function() _flyBV:Destroy() end); _flyBV = nil end
+    if _flyBG then pcall(function() _flyBG:Destroy() end); _flyBG = nil end
+    local hum = env._riv_getHum()
+    if hum then pcall(function() hum.PlatformStand = false end) end
+end
+
+function env._riv_startFly(on)
+    if on then
+        if _flyConn then return end
+        local ch, hum = env._riv_getChar(), env._riv_getHum()
+        local root = ch and (ch:FindFirstChild('HumanoidRootPart') or ch.PrimaryPart)
+        if not root or not hum then
+            pcall(function() Toggles.FlyEnabled:SetValue(false) end)
+            return
+        end
+        hum.PlatformStand = true
+        _flyBV = Instance.new('BodyVelocity')
+        _flyBV.MaxForce = Vector3.new(1e9, 1e9, 1e9)
+        _flyBV.Velocity = Vector3.zero
+        _flyBV.Parent = root
+        _flyBG = Instance.new('BodyGyro')
+        _flyBG.MaxTorque = Vector3.new(1e9, 1e9, 1e9)
+        _flyBG.D = 100
+        _flyBG.Parent = root
+
+        _flyConn = _track(RunService.RenderStepped:Connect(function()
+            if not (Toggles.FlyEnabled and Toggles.FlyEnabled.Value) then return end
+            local spd = Options.FlySpeed and Options.FlySpeed.Value or 50
+            local md = hum:GetMoveDirection()
+            local vel = Vector3.new(md.X, 0, md.Z) * spd
+            local up = UserInputService:IsKeyDown(Enum.KeyCode.Space) or _flyJump
+            _flyJump = false
+            local down = UserInputService:IsKeyDown(Enum.KeyCode.LeftControl)
+            vel = vel + Vector3.new(0, ((up and 1 or 0) - (down and 1 or 0)) * spd, 0)
+            _flyBV.Velocity = vel
+            local look = Camera.CFrame.LookVector
+            _flyBG.CFrame = CFrame.lookAt(root.Position,
+                root.Position + Vector3.new(look.X, 0, look.Z))
+        end))
+
+        _flyRespawnConn = _track(LP.CharacterAdded:Connect(function()
+            if Toggles.FlyEnabled and Toggles.FlyEnabled.Value then
+                pcall(function() Toggles.FlyEnabled:SetValue(false) end)
+            end
+        end))
+    else
+        if _flyConn then _flyConn:Disconnect(); _flyConn = nil end
+        if _flyRespawnConn then _flyRespawnConn:Disconnect(); _flyRespawnConn = nil end
+        _flyCleanup()
+    end
+end
+
+-- ============================================================
+-- [20] Noclip (CanCollide 저장/복원 — 복원 버그 수정)
+-- ============================================================
+local _noclipConn = nil
+local _noclipSaved = {}
+function env._riv_startNoclip(on)
+    if on then
+        if _noclipConn then return end
+        _noclipConn = _track(RunService.Stepped:Connect(function()
+            local ch = env._riv_getChar()
+            if not ch then return end
+            for _, p in ipairs(ch:GetDescendants()) do
+                if p:IsA('BasePart') and p.CanCollide then
+                    _noclipSaved[p] = true
+                    p.CanCollide = false
+                end
+            end
+        end))
+    else
+        if _noclipConn then _noclipConn:Disconnect(); _noclipConn = nil end
+        for p in pairs(_noclipSaved) do
+            if p and p.Parent then pcall(function() p.CanCollide = true end) end
+        end
+        table.clear(_noclipSaved)
+    end
+end
+
+-- ============================================================
+-- [21] Anti-Aim (스핀/뒤/우/좌 + 지터 + 피치)
+-- ============================================================
+local _aaConn, _aaSpin = nil, 0
+function env._riv_startAA(on)
+    if on then
+        if _aaConn then return end
+        _aaSpin = 0
+        _aaConn = _track(RunService.RenderStepped:Connect(function(dt)
+            if not (Toggles.AntiAim and Toggles.AntiAim.Value) then return end
+            local ch = env._riv_getChar()
+            local root = ch and (ch:FindFirstChild('HumanoidRootPart') or ch.PrimaryPart)
+            if not root then return end
+            local base = math.atan2(-Camera.CFrame.LookVector.X, -Camera.CFrame.LookVector.Z)
+            local method = Options.AAMethod and Options.AAMethod.Value or 'Backwards'
+            local yaw = base
+            if method == 'Spinbot' then
+                _aaSpin = _aaSpin + (Options.AASpinSpeed and Options.AASpinSpeed.Value or 15) * dt * 1.2
+                yaw = _aaSpin
+            elseif method == 'Backwards' then
+                yaw = base + math.pi
+            elseif method == 'Right' then
+                yaw = base + math.pi / 2
+            elseif method == 'Left' then
+                yaw = base - math.pi / 2
+            end
+            if Options.AACustomAngle then yaw = yaw + math.rad(Options.AACustomAngle.Value) end
+            if Toggles.AAJitter and Toggles.AAJitter.Value then
+                local r = Options.AAJitterRange and Options.AAJitterRange.Value or 35
+                yaw = yaw + math.rad(math.random(-r, r))
+            end
+            local pitch = 0
+            if Toggles.AAPitchEnabled and Toggles.AAPitchEnabled.Value then
+                pitch = math.rad(Options.AAPitchAngle and Options.AAPitchAngle.Value or 0)
+            end
+            root.CFrame = CFrame.new(root.Position) * CFrame.Angles(0, yaw, 0) * CFrame.Angles(pitch, 0, 0)
+        end))
+    else
+        if _aaConn then _aaConn:Disconnect(); _aaConn = nil end
+    end
+end
+
+-- ============================================================
+-- [22] Auto Respawn (리스폰 리모트/버튼 자동 클릭)
+-- ============================================================
+local _respawnConn, _respawnHumConn = nil, nil
+function env._riv_startAutoRespawn(on)
+    if on then
+        if _respawnConn then return end
+        local function tryRespawn()
+            if not (Toggles.AutoRespawn and Toggles.AutoRespawn.Value) then return end
+            local delay = Options.RespawnDelay and Options.RespawnDelay.Value or 0
+            if delay > 0 then task.wait(delay) end
+            local done = false
+            local rep = RS:FindFirstChild('Remotes') or RS
+            for _, r in ipairs(rep:GetDescendants()) do
+                if r:IsA('RemoteEvent') then
+                    local n = r.Name:lower()
+                    if n:find('respawn') or n:find('revive') then
+                        pcall(function() r:FireServer() end)
+                        done = true
+                        break
+                    end
+                end
+            end
+            if not done then
+                for _, g in ipairs(LP.PlayerGui:GetDescendants()) do
+                    if g:IsA('TextButton') then
+                        local n = g.Name:lower()
+                        if n:find('respawn') or n:find('revive') then
+                            pcall(function() g:Activate() end)
+                            done = true
+                            break
+                        end
+                    end
+                end
+            end
+        end
+        local hum = env._riv_getHum()
+        if hum and hum.Health <= 0 then tryRespawn() end
+        _respawnConn = _track(LP.CharacterAdded:Connect(function(ch)
+            local h = ch:WaitForChild('Humanoid', 10)
+            if h then
+                _respawnHumConn = _track(h.Died:Connect(function()
+                    task.spawn(tryRespawn)
+                end))
+            end
+        end))
+    else
+        if _respawnConn then _respawnConn:Disconnect(); _respawnConn = nil end
+        if _respawnHumConn then _respawnHumConn:Disconnect(); _respawnHumConn = nil end
+    end
+end
+
+-- ============================================================
+-- [23] WalkSpeed / JumpPower 강제 루프
+-- ============================================================
+local _speedConn = nil
+function env._riv_startSpeedLoop()
+    if _speedConn then return end
+    _speedConn = _track(RunService.Heartbeat:Connect(function()
+        local hum = env._riv_getHum()
+        if not hum then return end
+        local ws = Options.WalkSpeed and Options.WalkSpeed.Value or 16
+        local jp = Options.JumpPower and Options.JumpPower.Value or 50
+        if hum.WalkSpeed ~= ws then hum.WalkSpeed = ws end
+        if not hum.UseJumpPower then hum.UseJumpPower = true end
+        if hum.JumpPower ~= jp then hum.JumpPower = jp end
+    end))
+end
+env._riv_startSpeedLoop()
+
+-- ============================================================
+-- [24] Anti Flash (플래시 오버레이 숨기기)
+-- ============================================================
+local _flashConn = nil
+function env._riv_startAntiFlash(on)
+    if on then
+        if _flashConn then return end
+        local function wipe()
+            for _, v in ipairs(LP.PlayerGui:GetDescendants()) do
+                if v:IsA('Frame') or v:IsA('ImageLabel') or v:IsA('ScreenGui') then
+                    local n = v.Name:lower()
+                    if n:find('flash') or n:find('white') then
+                        pcall(function() v.Visible = false end)
+                    end
+                end
+            end
+        end
+        wipe()
+        _flashConn = _track(LP.PlayerGui.DescendantAdded:Connect(function(v)
+            local n = v.Name:lower()
+            if n:find('flash') or n:find('white') then
+                pcall(function() v.Visible = false end)
+            end
+        end))
+    else
+        if _flashConn then _flashConn:Disconnect(); _flashConn = nil end
+    end
+end
+
+-- ============================================================
+-- [25] No Smoke (연막 파티클 비활성화)
+-- ============================================================
+local _smokeConn = nil
+function env._riv_startNoSmoke(on)
+    if on then
+        if _smokeConn then return end
+        local function wipe()
+            for _, v in ipairs(workspace:GetDescendants()) do
+                if (v:IsA('ParticleEmitter') or v:IsA('Smoke')) and v.Name:lower():find('smoke') then
+                    pcall(function() v.Enabled = false end)
+                end
+            end
+        end
+        wipe()
+        _smokeConn = _track(workspace.DescendantAdded:Connect(function(v)
+            if (v:IsA('ParticleEmitter') or v:IsA('Smoke')) and v.Name:lower():find('smoke') then
+                pcall(function() v.Enabled = false end)
+            end
+        end))
+    else
+        if _smokeConn then _smokeConn:Disconnect(); _smokeConn = nil end
+    end
+end
+
+-- ============================================================
+-- [26] Finisher Changer (피니셔 리모트 인자 치환, 플래그 게이팅)
+-- ============================================================
+env._rivFinisherActive = false
+local _finisherHookInstalled = false
+local _finisherOld = nil
+
+local function _installFinisherHook()
+    if _finisherHookInstalled then return end
+    if not (hookmetamethod and getnamecallmethod and newcclosure) then return end
+    _finisherOld = hookmetamethod(game, '__namecall', newcclosure(function(self, ...)
+        local args = { ... }
+        local method = getnamecallmethod()
+        if env._rivFinisherActive and method == 'FireServer' and self:IsA('RemoteEvent') then
+            local n = self.Name:lower()
+            if n:find('finisher') or n:find('execution') or n:find('eliminat') then
+                local name = Options.FinisherName and Options.FinisherName.Value
+                if name and #name > 0 then
+                    for i = 1, #args do
+                        if typeof(args[i]) == 'string' then args[i] = name end
+                    end
+                end
+            end
+        end
+        return _finisherOld(self, unpack(args))
+    end))
+    _finisherHookInstalled = true
+end
+
+function env._riv_startFinisherChanger(on)
+    env._rivFinisherActive = on
+    if on then _installFinisherHook() end
+end
+
+-- ============================================================
+-- [27] ESP (Box/Tracer/Name/Health/Distance/Skeleton — 전부 흰색↔검정 펄스)
+-- ============================================================
+env._espOn = false
+local _espConn = nil
+local _espObjs = {}
+
+local function _espKey(p, key)
+    if not _espObjs[p] then _espObjs[p] = {} end
+    return _espObjs[p][key]
+end
+
+local function _espRemove(p)
+    local tbl = _espObjs[p]
+    if not tbl then return end
+    for _, d in pairs(tbl) do
+        if typeof(d) == 'userdata' then
+            pcall(function() d:Remove() end)
+        else
+            pcall(function() d:Destroy() end)
+        end
+    end
+    _espObjs[p] = nil
+end
+
+local function _espDraw(p, key, kind)
+    local d = _espKey(p, key)
+    if d then return d end
+    d = nil
+    if Drawing and Drawing.new then
+        local ok, nd = pcall(function() return Drawing.new(kind) end)
+        if ok and nd then d = nd end
+    end
+    _espObjs[p][key] = d
+    return d
+end
+
+local function _espUpdate()
+    if not (env._espOn and Toggles.ESPBox.Value or Toggles.ESPTracer.Value
+        or Toggles.ESPName.Value or Toggles.ESPHealth.Value
+        or Toggles.ESPDist.Value or Toggles.ESPSkeleton.Value) then
+        for p in pairs(_espObjs) do _espRemove(p) end
+        env._espOn = false
+        return
+    end
+    env._espOn = true
+
+    local camPos, camDir = Camera.CFrame.Position, Camera.CFrame.LookVector
+    local vp = Camera.ViewportSize
+    local pulseCol = _rivPulseColor(Color3.new(1, 1, 1))  -- ★ 펄스 색 (흰↔검)
+
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LP and env._riv_validateTarget(p) then
+            local ch = p.Character
+            local root = ch and (ch:FindFirstChild('HumanoidRootPart') or ch.PrimaryPart)
+            local head = ch and ch:FindFirstChild('Head')
+            local hum = ch and ch:FindFirstChildOfClass('Humanoid')
+            if root and head and hum and hum.Health > 0 then
+                local rootPos, onScreen = Camera:WorldToViewportPoint(root.Position)
+                local headPos = Camera:WorldToViewportPoint(head.Position + Vector3.new(0, 0.3, 0))
+                if onScreen and rootPos.Z > 0 then
+                    local h = math.abs(rootPos.Y - headPos.Y)
+                    local w = h * 0.7
+                    local cx, cy = rootPos.X, rootPos.Y - h / 2
+
+                    if Toggles.ESPBox.Value then
+                        local d = _espDraw(p, 'box', 'Square')
+                        if d then
+                            d.Position = Vector2.new(cx - w / 2, cy - h / 2)
+                            d.Size = Vector2.new(w, h)
+                            d.Color = pulseCol
+                            d.Thickness = 1
+                            d.Visible = true
+                        end
+                    else
+                        local d = _espKey(p, 'box')
+                        if d then d.Visible = false end
+                    end
+
+                    if Toggles.ESPTracer.Value then
+                        local d = _espDraw(p, 'tracer', 'Line')
+                        if d then
+                            d.From = Vector2.new(vp.X / 2, vp.Y)
+                            d.To = Vector2.new(rootPos.X, rootPos.Y)
+                            d.Color = pulseCol
+                            d.Thickness = 1
+                            d.Visible = true
+                        end
+                    else
+                        local d = _espKey(p, 'tracer')
+                        if d then d.Visible = false end
+                    end
+
+                    if Toggles.ESPName.Value then
+                        local d = _espDraw(p, 'name', 'Text')
+                        if d then
+                            d.Position = Vector2.new(cx, cy - h / 2 - 14)
+                            d.Text = p.Name
+                            d.Color = pulseCol
+                            d.Size = 13
+                            d.Center = true
+                            d.Outline = true
+                            d.Visible = true
+                        end
+                    else
+                        local d = _espKey(p, 'name')
+                        if d then d.Visible = false end
+                    end
+
+                    if Toggles.ESPHealth.Value and hum.MaxHealth > 0 then
+                        local d = _espDraw(p, 'health', 'Line')
+                        if d then
+                            local frac = math.clamp(hum.Health / hum.MaxHealth, 0, 1)
+                            d.From = Vector2.new(cx - w / 2 - 4, cy + h / 2)
+                            d.To = Vector2.new(cx - w / 2 - 4, cy + h / 2 - h * frac)
+                            d.Color = pulseCol
+                            d.Thickness = 3
+                            d.Visible = true
+                        end
+                    else
+                        local d = _espKey(p, 'health')
+                        if d then d.Visible = false end
+                    end
+
+                    if Toggles.ESPDist.Value then
+                        local d = _espDraw(p, 'dist', 'Text')
+                        if d then
+                            local dist = math.floor((camPos - root.Position).Magnitude)
+                            d.Position = Vector2.new(cx, cy + h / 2 + 4)
+                            d.Text = tostring(dist) .. 'm'
+                            d.Color = pulseCol
+                            d.Size = 12
+                            d.Center = true
+                            d.Outline = true
+                            d.Visible = true
+                        end
+                    else
+                        local d = _espKey(p, 'dist')
+                        if d then d.Visible = false end
+                    end
+
+                    if Toggles.ESPSkeleton.Value then
+                        local d1 = _espDraw(p, 'skel1', 'Line')
+                        local d2 = _espDraw(p, 'skel2', 'Line')
+                        if d1 and d2 then
+                            local head2 = Camera:WorldToViewportPoint(head.Position)
+                            d1.From = Vector2.new(cx, cy)
+                            d1.To = Vector2.new(head2.X, head2.Y)
+                            d1.Color = pulseCol
+                            d1.Thickness = 1
+                            d1.Visible = true
+                            d2.From = Vector2.new(head2.X, head2.Y)
+                            d2.To = Vector2.new(head2.X, head2.Y + 10)
+                            d2.Color = pulseCol
+                            d2.Thickness = 1
+                            d2.Visible = true
+                        end
+                    else
+                        local d1 = _espKey(p, 'skel1')
+                        local d2 = _espKey(p, 'skel2')
+                        if d1 then d1.Visible = false end
+                        if d2 then d2.Visible = false end
+                    end
+                end
+            end
+        else
+            _espRemove(p)
+        end
+    end
+end
+
+function env._riv_startESP(on)
+    if on then
+        if _espConn then return end
+        _espConn = _track(RunService.RenderStepped:Connect(function()
+            _espUpdate()
+        end))
+    else
+        if _espConn then _espConn:Disconnect(); _espConn = nil end
+        for p in pairs(_espObjs) do _espRemove(p) end
+        env._espOn = false
+    end
+end
+
+-- ============================================================
+-- [28] Chams (실시간 색상 동기화)
+-- ============================================================
+env._chamsOn = false
+local _chamsConn = nil
+local _chams = {}
+
+local function _chamsSyncColor()
+    local fill = Options.ESPChamsColor and Options.ESPChamsColor.Value or Color3.new(1, 0, 0)
+    local outline = Options.ESPChamsOutline and Options.ESPChamsOutline.Value or Color3.new(1, 1, 1)
+    for _, h in pairs(_chams) do
+        pcall(function()
+            h.FillColor = fill
+            h.OutlineColor = outline
+        end)
+    end
+end
+
+function env._riv_startChams(on)
+    env._chamsOn = on
+    if on then
+        if _chamsConn then return end
+        local function apply(p)
+            local ch = p.Character
+            if not ch or not ch.Parent then return end
+            if _chams[p] then return end
+            local h = Instance.new('Highlight')
+            h.Name = '_RivChams'
+            h.FillTransparency = 0.3
+            h.OutlineTransparency = 0
+            h.FillColor = Options.ESPChamsColor and Options.ESPChamsColor.Value or Color3.new(1, 0, 0)
+            h.OutlineColor = Options.ESPChamsOutline and Options.ESPChamsOutline.Value or Color3.new(1, 1, 1)
+            h.Parent = ch
+            _chams[p] = h
+        end
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LP then apply(p) end
+        end
+        _chamsConn = _track(RunService.Heartbeat:Connect(function()
+            if not env._chamsOn then return end
+            _chamsSyncColor()
+            for _, p in ipairs(Players:GetPlayers()) do
+                if p ~= LP then
+                    local ch = p.Character
+                    if ch and ch.Parent and not _chams[p] then
+                        apply(p)
+                    elseif (not ch or not ch.Parent) and _chams[p] then
+                        local h = _chams[p]
+                        if h then pcall(function() h:Destroy() end) end
+                        _chams[p] = nil
+                    end
+                end
+            end
+        end))
+    else
+        if _chamsConn then _chamsConn:Disconnect(); _chamsConn = nil end
+        for p in pairs(_chams) do
+            local h = _chams[p]
+            if h then pcall(function() h:Destroy() end) end
+            _chams[p] = nil
+        end
+    end
+end
+
+-- ============================================================
+-- [29] Target Dot (타겟 머리에 점 — 흰↔검 펄스)
+-- ============================================================
+local _dotConn = nil
+local _dotDraw = nil
+local _dotFrame = nil
+
+function env._riv_startTargetDot(on)
+    if on then
+        if _dotConn then return end
+        _dotConn = _track(RunService.RenderStepped:Connect(function()
+            if not (Toggles.TargetDot and Toggles.TargetDot.Value) then return end
+            local p = env._riv_pickTarget({ maxFov = 360, parts = { 'Head', 'HumanoidRootPart' } })
+            local show = false
+            if p then
+                local pos = env._riv_aimPoint(p)
+                if pos then
+                    local vp, onScreen = Camera:WorldToViewportPoint(pos)
+                    if onScreen and vp.Z > 0 then
+                        local col = _rivPulseColor(Color3.new(1, 1, 1))
+                        if _dotDraw then
+                            _dotDraw.Position = Vector2.new(vp.X, vp.Y)
+                            _dotDraw.Radius = 5
+                            _dotDraw.Color = col
+                            _dotDraw.Filled = true
+                            _dotDraw.Visible = true
+                        else
+                            if not _dotFrame then
+                                _dotFrame = Instance.new('Frame')
+                                _dotFrame.Size = UDim2.fromOffset(10, 10)
+                                _dotFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+                                _dotFrame.BackgroundTransparency = 0
+                                _dotFrame.BorderSizePixel = 0
+                                _dotFrame.ZIndex = 995
+                                _dotFrame.Parent = Library.ScreenGui
+                                local c = Instance.new('UICorner', _dotFrame)
+                                c.CornerRadius = UDim.new(1, 0)
+                            end
+                            _dotFrame.BackgroundColor3 = col
+                            _dotFrame.Position = UDim2.fromOffset(vp.X, vp.Y)
+                            _dotFrame.Visible = true
+                        end
+                        show = true
+                    end
+                end
+            end
+            if not show then
+                if _dotDraw then _dotDraw.Visible = false end
+                if _dotFrame then _dotFrame.Visible = false end
+            end
+        end))
+    else
+        if _dotConn then _dotConn:Disconnect(); _dotConn = nil end
+        if _dotDraw then _dotDraw.Visible = false end
+        if _dotFrame then _dotFrame.Visible = false end
+    end
+end
+
+-- ============================================================
+-- [30] Landmine ESP (지뢰 위치 표시 — 펄스)
+-- ============================================================
+local _landmineConn = nil
+local _landmineDraws = {}
+
+local function _landmineCleanup()
+    for _, d in pairs(_landmineDraws) do
+        if typeof(d) == 'userdata' then
+            pcall(function() d:Remove() end)
+        else
+            pcall(function() d:Destroy() end)
+        end
+    end
+    _landmineDraws = {}
+end
+
+function env._riv_startLandmineESP(on)
+    if on then
+        if _landmineConn then return end
+        _landmineConn = _track(RunService.RenderStepped:Connect(function()
+            if not (Toggles.LandmineESP and Toggles.LandmineESP.Value) then return end
+            local seen = {}
+            local base = Options.LandmineESPColor and Options.LandmineESPColor.Value or Color3.fromRGB(255, 80, 80)
+            local pulseCol = _rivPulseColor(base)
+            for _, v in ipairs(workspace:GetDescendants()) do
+                local n = v.Name:lower()
+                if v:IsA('BasePart') and (n:find('landmine') or n:find('mine')) then
+                    seen[v] = true
+                    local d = _landmineDraws[v]
+                    if not d and Drawing and Drawing.new then
+                        local ok, nd = pcall(function() return Drawing.new('Circle') end)
+                        if ok and nd then d = nd end
+                        _landmineDraws[v] = d
+                    end
+                    if d then
+                        local vp, onScreen = Camera:WorldToViewportPoint(v.Position)
+                        if onScreen and vp.Z > 0 then
+                            d.Position = Vector2.new(vp.X, vp.Y)
+                            d.Radius = 8
+                            d.Color = pulseCol
+                            d.Thickness = 2
+                            d.Filled = true
+                            d.Transparency = 0.7
+                            d.Visible = true
+                        else
+                            d.Visible = false
+                        end
+                    end
+                end
+            end
+            for k in pairs(_landmineDraws) do
+                if not seen[k] then
+                    local d = _landmineDraws[k]
+                    if typeof(d) == 'userdata' then
+                        pcall(function() d:Remove() end)
+                    else
+                        pcall(function() d:Destroy() end)
+                    end
+                    _landmineDraws[k] = nil
+                end
+            end
+        end))
+    else
+        if _landmineConn then _landmineConn:Disconnect(); _landmineConn = nil end
+        _landmineCleanup()
+    end
+end
+
+-- ============================================================
+-- [31] Bullet Tracers (로컬 발사 추적선 — 펄스)
+-- ============================================================
+local _btConn = nil
+local _btActive = {}
+local _btDraw = nil
+
+function env._riv_startBulletTracer(on)
+    if on then
+        if _btConn then return end
+        if Drawing and Drawing.new then
+            local ok, d = pcall(function() return Drawing.new('Line') end)
+            if ok and d then _btDraw = d end
+        end
+        _btConn = _track(RunService.RenderStepped:Connect(function()
+            if not (Toggles.BulletTracerLocal and Toggles.BulletTracerLocal.Value) then return end
+            local camPos = Camera.CFrame.Position
+            local dir = Camera.CFrame.LookVector
+            local dur = Options.BulletTracerDuration and Options.BulletTracerDuration.Value or 0.3
+            local base = Options.BulletTracerLocalCol and Options.BulletTracerLocalCol.Value or Color3.new(0.2, 0.8, 1)
+            local col = _rivPulseColor(base)
+            local now = os.clock()
+            for i = #_btActive, 1, -1 do
+                if now - _btActive[i].t > dur then
+                    table.remove(_btActive, i)
+                end
+            end
+            if _btDraw then
+                local from = Vector2.new(LIB_MX(), LIB_MY())
+                local to = from + Vector2.new(dir.X, dir.Y) * 200
+                _btDraw.From = from
+                _btDraw.To = to
+                _btDraw.Color = col
+                _btDraw.Thickness = 2
+                _btDraw.Visible = true
+            end
+        end))
+    else
+        if _btConn then _btConn:Disconnect(); _btConn = nil end
+        if _btDraw then _btDraw.Visible = false end
+        _btActive = {}
+    end
+end
+-- ============================================================
+-- [32] Drop Collector (체력/탄약 자동 습득)
+-- ============================================================
+local _dropConn = nil
+function env._riv_startDrop(on)
+    if on then
+        if _dropConn then return end
+        _dropConn = _track(RunService.Heartbeat:Connect(function()
+            if not (env._rivCollectHP or env._rivCollectAmmo) then return end
+            local ch = env._riv_getChar()
+            local root = ch and (ch:FindFirstChild('HumanoidRootPart') or ch.PrimaryPart)
+            if not root then return end
+            local rp = root.Position
+            local best, bestD = nil, 30
+            for _, v in ipairs(workspace:GetDescendants()) do
+                if (v:IsA('BasePart') and v.Name:lower():find('health'))
+                    or (v:IsA('BasePart') and v.Name:lower():find('ammo')) then
+                    local d = (v.Position - rp).Magnitude
+                    if d < bestD then best, bestD = v, d end
+                end
+            end
+            if best then
+                local touch = best:FindFirstChild('TouchInterest')
+                if touch then
+                    pcall(function() firetouchinterest(root, best, 0) end)
+                    task.wait(0.1)
+                    pcall(function() firetouchinterest(root, best, 1) end)
+                else
+                    pcall(function() best.CFrame = root.CFrame * CFrame.new(0, 0, -3) end)
+                end
+            end
+        end))
+    else
+        if _dropConn then _dropConn:Disconnect(); _dropConn = nil end
+    end
+end
+
+-- ============================================================
+-- [33] Projectile TP (투사체를 타겟 위치로 순간이동)
+-- ============================================================
+local _projTPConn = nil
+function env._riv_startProjTP(on)
+    if on then
+        if _projTPConn then return end
+        _projTPConn = _track(RunService.Heartbeat:Connect(function()
+            if not (Toggles.ProjTPEnabled and Toggles.ProjTPEnabled.Value) then return end
+            local target = nil
+            if Options.ProjTPTarget and Options.ProjTPTarget.Value == 'Aimbot Target' then
+                target = env._rivLockedTarget
+            else
+                target = env._riv_pickTarget({ maxFov = 360, parts = { 'Head', 'HumanoidRootPart' } })
+            end
+            if not target then return end
+            local tpos = env._riv_aimPoint(target)
+            if not tpos then return end
+            local ch = env._riv_getChar()
+            local root = ch and (ch:FindFirstChild('HumanoidRootPart') or ch.PrimaryPart)
+            if not root then return end
+            for _, v in ipairs(workspace:GetDescendants()) do
+                if v:IsA('BasePart') and v:FindFirstChildOfClass('BodyVelocity') then
+                    local owner = v:GetAttribute('Owner') or v:FindFirstChild('Creator')
+                    if owner == nil or owner == LP or owner.Value == LP then
+                        pcall(function() v.CFrame = CFrame.new(tpos) end)
+                    end
+                end
+            end
+        end))
+    else
+        if _projTPConn then _projTPConn:Disconnect(); _projTPConn = nil end
+    end
+end
+
+-- ============================================================
+-- [34] Sound Spammer (반복 사운드 재생)
+-- ============================================================
+local _soundConn = nil
+function env._riv_startSoundSpammer(on)
+    if on then
+        if _soundConn then return end
+        _soundConn = _track(RunService.Heartbeat:Connect(function(dt)
+            if not (Toggles.SoundSpammer and Toggles.SoundSpammer.Value) then return end
+            env._rivSoundTimer = (env._rivSoundTimer or 0) + dt
+            local interval = Options.SoundSpamInterval and Options.SoundSpamInterval.Value or 0.2
+            if env._rivSoundTimer >= interval then
+                env._rivSoundTimer = 0
+                local s = Instance.new('Sound')
+                s.SoundId = Options.HitsoundID and Options.HitsoundID.Value or 'rbxassetid://4764109000'
+                s.Volume = 0.5
+                s.Parent = workspace
+                s:Play()
+                task.delay(2, function()
+                    pcall(function() s:Destroy() end)
+                end)
+            end
+        end))
+    else
+        if _soundConn then _soundConn:Disconnect(); _soundConn = nil end
+    end
+end
+
+-- ============================================================
+-- [35] Auto Ban (듀얼 밴 - Riot Shield + Katana 유저 자동 밴)
+-- ============================================================
+local _banConn = nil
+function env._riv_startAutoBan(on)
+    if on then
+        if _banConn then return end
+        _banConn = _track(RunService.Heartbeat:Connect(function()
+            if not (Toggles.AutoBanEnabled and Toggles.AutoBanEnabled.Value) then return end
+            local mode = Options.AutoBanTarget and Options.AutoBanTarget.Value or 'Riot Shield + Katana'
+            for _, p in ipairs(Players:GetPlayers()) do
+                if p ~= LP then
+                    local ch = p.Character
+                    if ch then
+                        local hasShield, hasKatana = false, false
+                        for _, t in ipairs(ch:GetChildren()) do
+                            if t:IsA('Tool') then
+                                local n = t.Name:lower()
+                                if n:find('shield') then hasShield = true end
+                                if n:find('kata') then hasKatana = true end
+                            end
+                        end
+                        local ban = false
+                        if mode == 'Riot Shield + Katana' and hasShield and hasKatana then ban = true end
+                        if mode == 'Riot Shield' and hasShield then ban = true end
+                        if mode == 'Katana' and hasKatana then ban = true end
+                        if ban then
+                            local rep = RS:FindFirstChild('Remotes') or RS
+                            for _, r in ipairs(rep:GetDescendants()) do
+                                if r:IsA('RemoteEvent') and r.Name:lower():find('ban') then
+                                    pcall(function() r:FireServer(p) end)
+                                    break
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end))
+    else
+        if _banConn then _banConn:Disconnect(); _banConn = nil end
+    end
+end
+
+-- ============================================================
+-- [36] Farm (자동 파밍)
+-- ============================================================
+local _farmConn, _farmRespawnConn = nil, nil
+
+function env._farmSpawnOk(t)
+    local age = 0
+    if t:IsA('Model') then
+        local root = t.PrimaryPart or t:FindFirstChild('HumanoidRootPart') or t:FindFirstChild('Head')
+        if root then age = os.clock() - (root:GetAttribute('SpawnTime') or root:GetAttribute('SpawnedAt') or 0) end
+    end
+    local minAge = Options.FarmSpawnAge and Options.FarmSpawnAge.Value or 5
+    if age < minAge then return false end
+    if t == LP.Character then return false end
+    if Toggles.TeamCheck and Toggles.TeamCheck.Value then
+        local p = Players:GetPlayerFromCharacter(t)
+        if p and p.Team == LP.Team then return false end
+    end
+    return true
+end
+
+function env._inSameEnv(a, b)
+    if not a or not b then return false end
+    local pa, pb = a.Parent, b.Parent
+    if pa == pb then return true end
+    if pa == workspace and pb == workspace then return true end
+    if pa and pb and pa:IsA('Model') and pb:IsA('Model') then
+        return pa:GetAttribute('EnvId') == pb:GetAttribute('EnvId')
+    end
+    return false
+end
+
+function env._strictBehind(t, dist)
+    local root = env._riv_getChar() and (env._riv_getChar():FindFirstChild('HumanoidRootPart') or env._riv_getChar().PrimaryPart)
+    local troot = t and (t:FindFirstChild('HumanoidRootPart') or t.PrimaryPart)
+    if not root or not troot then return false end
+    local camDir = Camera.CFrame.LookVector
+    local toT = (troot.Position - root.Position).Unit
+    local dot = camDir:Dot(toT)
+    local d = (troot.Position - root.Position).Magnitude
+    return dot > 0 and d <= (dist or 20)
+end
+
+function env._riv_startFarm(on)
+    if on then
+        if _farmConn then return end
+        local function farmCycle()
+            if not (Toggles.FarmEnabled and Toggles.FarmEnabled.Value) then return end
+            local ch = env._riv_getChar()
+            local root = ch and (ch:FindFirstChild('HumanoidRootPart') or ch.PrimaryPart)
+            if not root then return end
+            local candidates = {}
+            for _, p in ipairs(Players:GetPlayers()) do
+                if p ~= LP and env._riv_validateTarget(p) then
+                    candidates[#candidates + 1] = p.Character
+                end
+            end
+            for _, v in ipairs(workspace:GetDescendants()) do
+                if (v:IsA('Model') and v.Name:lower():find('box'))
+                    or (v:IsA('Model') and v.Name:lower():find('crate')) then
+                    candidates[#candidates + 1] = v
+                end
+            end
+            local best, bestD = nil, math.huge
+            for _, t in ipairs(candidates) do
+                if env._farmSpawnOk(t) then
+                    local troot = t:FindFirstChild('HumanoidRootPart') or t.PrimaryPart
+                    if troot then
+                        local d = (troot.Position - root.Position).Magnitude
+                        if d < bestD then best, bestD = t, d end
+                    end
+                end
+            end
+            if not best then return end
+            local troot = best:FindFirstChild('HumanoidRootPart') or best.PrimaryPart
+            if troot then
+                if Toggles.FarmTeleport and Toggles.FarmTeleport.Value then
+                    if not env._strictBehind(best, 5) then
+                        local behind = troot.CFrame * CFrame.new(0, 0, 3)
+                        root.CFrame = behind
+                    end
+                else
+                    local dir = (troot.Position - root.Position).Unit
+                    root.CFrame = root.CFrame:Lerp(CFrame.lookAt(root.Position, troot.Position), 0.2)
+                    local hum = env._riv_getHum()
+                    if hum then
+                        hum:Move(dir, true)
+                    end
+                end
+                local delay = Options.FarmDelay and Options.FarmDelay.Value or 0.5
+                if not env._rivFarmNext then env._rivFarmNext = 0 end
+                local now = os.clock()
+                if now >= env._rivFarmNext then
+                    env._rivFarmNext = now + delay
+                    env._riv_fireWeapon()
+                end
+            end
+        end
+
+        _farmConn = _track(RunService.Heartbeat:Connect(function()
+            farmCycle()
+        end))
+        _farmRespawnConn = _track(LP.CharacterAdded:Connect(function()
+            if Toggles.FarmEnabled and Toggles.FarmEnabled.Value then
+                task.wait(1)
+                farmCycle()
+            end
+        end))
+    else
+        if _farmConn then _farmConn:Disconnect(); _farmConn = nil end
+        if _farmRespawnConn then _farmRespawnConn:Disconnect(); _farmRespawnConn = nil end
+    end
+end
+
+-- ============================================================
+-- [37] Fast ADS (조준 속도 가속 + 리스폰 재적용)
+-- ============================================================
+local _fastADSConn = nil
+function env._riv_startFastADS(on)
+    if on then
+        if _fastADSConn then return end
+        _fastADSConn = _track(RunService.Heartbeat:Connect(function()
+            if not (Toggles.FastADS and Toggles.FastADS.Value) then return end
+            local tool = env._riv_getWeapon()
+            if not tool then return end
+            for _, v in ipairs(tool:GetDescendants()) do
+                if v:IsA('NumberValue') then
+                    local n = v.Name:lower()
+                    if n:find('ads') or n:find('zoom') or n:find('aim') then
+                        pcall(function() v.Value = 0 end)
+                    end
+                end
+            end
+        end))
+    else
+        if _fastADSConn then _fastADSConn:Disconnect(); _fastADSConn = nil end
+    end
+end
+
+-- ============================================================
+-- [38] No Equip Animation (장착 애니메이션 제거)
+-- ============================================================
+local _equipConn = nil
+function env._riv_startNoEquipAnim(on)
+    if on then
+        if _equipConn then return end
+        _equipConn = _track(LP.CharacterAdded:Connect(function(ch)
+            if not (Toggles.NoEquipAnim and Toggles.NoEquipAnim.Value) then return end
+            local hum = ch:WaitForChild('Humanoid', 10)
+            if hum then
+                for _, v in ipairs(ch:GetDescendants()) do
+                    if v:IsA('AnimationController') or v:IsA('Animator') then
+                        pcall(function()
+                            for _, a in ipairs(v:GetPlayingAnimationTracks()) do
+                                local n = a.Animation and a.Animation.AnimationId or ''
+                                if n:lower():find('equip') or n:lower():find('holster') then
+                                    a:Stop()
+                                end
+                            end
+                        end)
+                    end
+                end
+            end
+        end))
+    else
+        if _equipConn then _equipConn:Disconnect(); _equipConn = nil end
+    end
+end
+
+-- ============================================================
+-- [39] Hitsound (피격 시 사운드 재생 - 데미지 리모트 훅)
+-- ============================================================
+env._rivHitsoundActive = false
+local _hitsoundHookInstalled = false
+local _hitsoundOld = nil
+local _hitsoundConn = nil
+
+local function _playHitsound()
+    local s = Instance.new('Sound')
+    s.SoundId = Options.HitsoundID and Options.HitsoundID.Value or 'rbxassetid://4764109000'
+    s.Volume = 0.4
+    s.Parent = workspace
+    s:Play()
+    task.delay(2, function()
+        pcall(function() s:Destroy() end)
+    end)
+end
+
+local function _installHitsoundHook()
+    if _hitsoundHookInstalled then return end
+    if not (hookmetamethod and getnamecallmethod and newcclosure) then return end
+    _hitsoundOld = hookmetamethod(game, '__namecall', newcclosure(function(self, ...)
+        local args = { ... }
+        local method = getnamecallmethod()
+        if method == 'FireServer' and self:IsA('RemoteEvent') then
+            local n = self.Name:lower()
+            if n:find('damage') or n:find('hit') or n:find('dealt') then
+                local mine = false
+                for i = 1, #args do
+                    if typeof(args[i]) == 'table' and args[i].Character == LP.Character then mine = true break end
+                    if typeof(args[i]) == 'Instance' and args[i] == LP.Character then mine = true break end
+                    if typeof(args[i]) == 'number' and args[i] == LP.UserId then mine = true break end
+                end
+                if mine then task.spawn(_playHitsound) end
+            end
+        end
+        return _hitsoundOld(self, ...)
+    end))
+    _hitsoundHookInstalled = true
+end
+
+function env._riv_startHitsound(on)
+    env._rivHitsoundActive = on
+    if on then _installHitsoundHook() end
+end
+
+-- ============================================================
+-- [40] Big Gun (무기 스케일 확대)
+-- ============================================================
+local _bigGunConn = nil
+function env._riv_startBigGun(on)
+    if on then
+        if _bigGunConn then return end
+        _bigGunConn = _track(RunService.Heartbeat:Connect(function()
+            if not (Toggles.BigGun and Toggles.BigGun.Value) then return end
+            local tool = env._riv_getWeapon()
+            if not tool then return end
+            local mult = Options.BigGunSize and Options.BigGunSize.Value or 2
+            local rootPart = tool:FindFirstChild('Handle') or tool.PrimaryPart
+            if rootPart then
+                for _, v in ipairs(tool:GetDescendants()) do
+                    if v:IsA('BasePart') then
+                        local base = v:GetAttribute('_rivBigGunBaseSize')
+                        if not base then
+                            base = v.Size
+                            v:SetAttribute('_rivBigGunBaseSize', base)
+                        end
+                        pcall(function() v.Size = base * mult end)
+                    end
+                end
+            end
+        end))
+    else
+        if _bigGunConn then _bigGunConn:Disconnect(); _bigGunConn = nil end
+        local tool = env._riv_getWeapon()
+        if tool then
+            for _, v in ipairs(tool:GetDescendants()) do
+                if v:IsA('BasePart') then
+                    local base = v:GetAttribute('_rivBigGunBaseSize')
+                    if base then
+                        pcall(function() v.Size = base end)
+                        v:SetAttribute('_rivBigGunBaseSize', nil)
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- ============================================================
+-- [41] Unload (전체 정리)
+-- ============================================================
+function env._riv_unloadAll()
+    local starters = {
+        'Aimbot', 'Triggerbot', 'Ragebot', 'Pulse', 'AutoFire', 'VoidSpam',
+        'Wallbang', 'RapidFire', 'FastADS', 'NoEquipAnim', 'Hitsound', 'BigGun',
+        'AntiFlash', 'NoSmoke', 'FinisherChanger', 'TP', 'UnlockMouse', 'Fly',
+        'Noclip', 'AA', 'AutoRespawn', 'ESP', 'Chams', 'TargetDot', 'LandmineESP',
+        'BulletTracer', 'Drop', 'ProjTP', 'SoundSpammer', 'AutoBan', 'Farm',
+    }
+    for _, name in ipairs(starters) do
+        local fn = env['_riv_start' .. name]
+        if type(fn) == 'function' then
+            pcall(function() fn(false) end)
+        end
+    end
+    env._silentRageActive = false
+    env._rivLockedTarget = nil
+    env._tcRemoveConsumer()
+    -- 남은 커넥션 일괄 해제
+    for _, conn in ipairs(env._rivConns or {}) do
+        pcall(function() conn:Disconnect() end)
+    end
+    env._rivConns = {}
+    -- FOV 렌더러 커넥션 정리
+    if env._rivFovConn then
+        pcall(function() env._rivFovConn:Disconnect() end)
+        env._rivFovConn = nil
+    end
+    -- 훅 복원 (restoremetamethod 지원 익스큐터 한정)
+    if restoremetamethod then
+        if env._rivOldNamecall then pcall(function() restoremetamethod(game, env._rivOldNamecall) end) end
+        if env._rivFinisherOld then pcall(function() restoremetamethod(game, env._rivFinisherOld) end) end
+        if env._rivHitsoundOld then pcall(function() restoremetamethod(game, env._rivHitsoundOld) end) end
+    end
+    env._rivOldNamecall  = nil
+    env._rivFinisherOld  = nil
+    env._rivHitsoundOld  = nil
+    env._rivNamecallHook = false
+    -- FOV 그리기 객체 정리
+    for _, item in ipairs(env._rivFovList or {}) do
+        if item.d     then pcall(function() item.d:Remove()    end) end
+        if item.f     then pcall(function() item.f:Destroy()   end) end
+        if item.frame then pcall(function() item.frame:Destroy() end) end
+        if item.fill  then pcall(function() item.fill:Destroy()  end) end
+    end
+    env._rivFovList = {}
+    -- 커서/카메라 원복
+    pcall(function()
+        UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+        UserInputService.MouseIconEnabled = false
+    end)
+    pcall(function() Camera.FieldOfView = 70 end)
+    -- WalkSpeed/JumpPower 원복
+    local hum = env._riv_getHum()
+    if hum then
+        pcall(function() hum.WalkSpeed = 16 end)
+        pcall(function() hum.JumpPower = 50 end)
+    end
+    -- GUI 제거
+    pcall(function() env.Library.ScreenGui:Destroy() end)
+    pcall(function() _menuBtn:Destroy() end)
+    -- 상태 초기화
+    env._rivReady = false
+    -- 알림 후 정리
+    pcall(function()
+        env.Library:Notify('Lynoria v2 pro: Unloaded')
+    end)
+    task.delay(1, function()
+        for _, conn in ipairs(env._rivConns or {}) do
+            pcall(function() conn:Disconnect() end)
+        end
+    end)
+end
+
+-- ============================================================
+-- [42] 부팅 시퀀스
+-- ============================================================
+env._rivReady = true
+env._rivCollectHP = false
+env._rivCollectAmmo = false
+
+if _statusLbl and _statusLbl.SetText then
+    pcall(function() _statusLbl:SetText('Status: ✅ Ready') end)
+end
+
+-- 마지막 저장 설정 자동 로드 (autoload.txt)
+pcall(function()
+    local autoload = _fs_readfile('RivalsHub/autoload.txt')
+    if autoload and #autoload > 0 then
+        local ok = _loadConfig(autoload)
+        if ok then env.Library:Notify('Auto-loaded: ' .. autoload) end
+    end
+end)
+
+-- 토글 Callback 재실행 (UI 상태 → 실제 기능 동기화)
+local function _reRunCallbacks()
+    local togglesToRun = {
+        'AimbotEnabled', 'TriggerEnabled', 'RageEnabled', 'VoidSpam',
+        'PulseEnabled', 'AutoFire', 'Wallbang', 'RapidFire', 'FastADS',
+        'NoEquipAnim', 'HitsoundEnabled', 'BigGun', 'AntiFlash', 'NoSmoke',
+        'FinisherChanger', 'ThirdPerson', 'UnlockMouse', 'AutoRespawn',
+        'NoclipEnabled', 'AntiAim', 'FlyEnabled', 'ESPChams', 'TargetDot',
+        'LandmineESP', 'BulletTracerLocal', 'SoundSpammer', 'AutoBanEnabled',
+        'FarmEnabled', 'CollectHP', 'CollectAmmo', 'ProjTPEnabled',
+        'SilentAim', 'TargetFOVCircle',
+    }
+    for _, key in ipairs(togglesToRun) do
+        local t = Toggles[key]
+        if t and t.Value then
+            pcall(function() t:SetValue(t.Value) end)
+        end
+    end
+    -- ESP 그룹: 개별 토글이 켜져 있으면 ESP 시작
+    if Toggles.ESPBox and (Toggles.ESPBox.Value or Toggles.ESPTracer.Value
+        or Toggles.ESPName.Value or Toggles.ESPHealth.Value
+        or Toggles.ESPDist.Value or Toggles.ESPSkeleton.Value) then
+        pcall(function() env._riv_startESP(true) end)
+    end
+end
+_reRunCallbacks()
+
+-- 초기 상태 UI 동기화 (슬라이더 즉시 반영)
+pcall(function()
+    Camera.FieldOfView = Options.FOVValue and Options.FOVValue.Value or 70
+end)
+
+-- ============================================================
+-- [43] 최종 알림
+-- ============================================================
+env.Library:Notify('Lynoria v2 pro loaded ✅')
+task.delay(1, function()
+    pcall(function()
+        env.Library:Notify('UI: 우하단 MENU 버튼 또는 ' ..
+            (Options.MenuKeybind and Options.MenuKeybind.Value or 'RightControl') ..
+            ' 로 토글')
+    end)
+end)
+
+-- 부팅 완료
+print('[Lynoria v2 pro] Loaded successfully. Parts 1-4 complete.')
